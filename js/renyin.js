@@ -23,16 +23,19 @@ const Renyin = (() => {
   /** 英→中 卡牌类型 */
   function cnType(t) { return TYPE_MAP[t] || t || ''; }
 
-  /** 灵咒后缀文本（含加护/蚀印提示） */
-  function curseSuffix(card) {
+  /**
+   * 灵咒后缀文本（含加护/蚀印提示）
+   * @param {object} card
+   * @param {string} [markText] 离手前已算好的加护/蚀印文本（对手可见版传入脱敏后的）
+   */
+  function curseSuffix(card, markText) {
     if (!card) return '';
     const curse = (card.curses && card.curses.length)
       ? '（结附灵咒：' + card.curses.map(c => c.name + '×' + c.layers).join('、') + '）'
       : '';
-    // 加护/蚀印：优先用离手前缓存的文本，否则现算
-    let mark = card._markInfoText || '';
-    if (card._markInfoText) delete card._markInfoText;   // 只用一次，避免残留在数据里
-    if (!mark && typeof BlessSeal !== 'undefined' && BlessSeal.markSuffix) mark = BlessSeal.markSuffix(card);
+    const mark = (markText !== undefined)
+      ? markText
+      : ((typeof BlessSeal !== 'undefined' && BlessSeal.markSuffix) ? BlessSeal.markSuffix(card) : '');
     return curse + mark;
   }
 
@@ -803,7 +806,11 @@ const Renyin = (() => {
       // 加护/蚀印：离手（使用或洗回牌库）前先把文本记下，然后清标记
       if (typeof BlessSeal !== 'undefined' && BlessSeal.markSuffix) {
         const t = BlessSeal.markSuffix(usedCard);
-        if (t) usedCard._markInfoText = t;
+        if (t) {
+          usedCard._markInfoText = t;
+          // 对手可见版：去掉加护效果文本（蚀印公开，见 PRD §十二）
+          usedCard._markInfoTextPublic = BlessSeal.markSuffix(usedCard, { publicOnly: true });
+        }
       }
       if (typeof BlessSeal !== 'undefined' && BlessSeal.clearMarks) BlessSeal.clearMarks(usedCard);
       state.hand.splice(handIdx, 1);
@@ -811,12 +818,27 @@ const Renyin = (() => {
 
     const playerName = getPlayerName(playerId);
     const isOwnView = typeof isViewingOwnCards === 'function' ? isViewingOwnCards(playerId) : true;
+    /** 取出一张牌缓存的加护/蚀印文本（本地版 / 对手版），用完即清，避免残留在数据里 */
+    function takeMarkTexts(card) {
+      let local = card._markInfoText || '';
+      let peer = (card._markInfoTextPublic !== undefined) ? card._markInfoTextPublic : local;
+      if (!local && typeof BlessSeal !== 'undefined' && BlessSeal.markSuffix) {
+        local = BlessSeal.markSuffix(card);
+        peer = BlessSeal.markSuffix(card, { publicOnly: true });
+      }
+      delete card._markInfoText;
+      delete card._markInfoTextPublic;
+      return { local, peer };
+    }
     let returnCount = 0;
 
     if (selectedResult.id === usedCard.id) {
       moveToGrave(playerId, usedCard);
       if (!window._bondUseInProgress) {
-        broadcastSystemMsg(`【系统】${playerName}连引使用了「${usedCard.name}」${curseSuffix(usedCard)}`);
+        const mk = takeMarkTexts(usedCard);
+        broadcastSystemMsg(`【系统】${playerName}连引使用了「${usedCard.name}」${curseSuffix(usedCard, mk.local)}`, undefined, {
+          oppText: `【系统】${playerName}连引使用了「${usedCard.name}」${curseSuffix(usedCard, mk.peer)}`,
+        });
       }
       // 连引使用：处理幻境/形态/觉醒
       _applyUsedCardEffect(playerId, usedCard);
@@ -838,12 +860,18 @@ const Renyin = (() => {
       }
       moveToGrave(playerId, selectedResult);
       if (!window._bondUseInProgress) {
-        broadcastSystemMsg(`【系统】${playerName}连引使用了「${selectedResult.name}」${curseSuffix(selectedResult)}`);
+        const mk2 = takeMarkTexts(selectedResult);
+        broadcastSystemMsg(`【系统】${playerName}连引使用了「${selectedResult.name}」${curseSuffix(selectedResult, mk2.local)}`, undefined, {
+          oppText: `【系统】${playerName}连引使用了「${selectedResult.name}」${curseSuffix(selectedResult, mk2.peer)}`,
+        });
       }
       // 连引使用：处理幻境/形态/觉醒
       _applyUsedCardEffect(playerId, selectedResult);
       // 仅原使用的牌 A 洗回牌库；其余未选的连引牌本就在牌库，打乱位置即可
       const returnedNames = [usedCard.name, ...foundCards.map(c => c.name)];
+      // 这张牌没打出、要回到牌库：清掉离手时缓存的加护/蚀印文本，避免以后误播报
+      delete usedCard._markInfoText;
+      delete usedCard._markInfoTextPublic;
       state.deck.push(usedCard);
       returnCount = 1 + foundCards.length;
       shuffleCards(state.deck);

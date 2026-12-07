@@ -1179,6 +1179,9 @@
       const card = state.hand[index];
       // 加护/蚀印：离手（使用/弃置）前先把效果文本记下来，然后清掉标记
       const markInfoText = (typeof BlessSeal !== 'undefined' && BlessSeal.markSuffix) ? BlessSeal.markSuffix(card) : '';
+      // 对手可见版：去掉加护效果文本（蚀印公开，见 PRD §十二）
+      const oppMarkInfoText = (markInfoText && typeof BlessSeal !== 'undefined' && BlessSeal.markSuffix)
+        ? BlessSeal.markSuffix(card, { publicOnly: true }) : markInfoText;
       if (typeof BlessSeal !== 'undefined' && BlessSeal.clearMarks) BlessSeal.clearMarks(card);
       state.hand.splice(index, 1);
 
@@ -1208,6 +1211,7 @@
         const stackInfo = (card._maxStack > 0) ? `（${card._stack || 1}/${card._maxStack}）` : '';
         const curseInfo = (card.curses && card.curses.length) ? '（结附灵咒：' + card.curses.map(c => c.name + '×' + c.layers).join('、') + '）' : '';
         const mainMsg = `【系统】${getPlayerName(playerId)}${verb}「${card.name}」${stackInfo}${curseInfo}${markInfoText}`;
+        const oppMainMsg = `【系统】${getPlayerName(playerId)}${verb}「${card.name}」${stackInfo}${curseInfo}${oppMarkInfoText}`;
         if (window._graveUseInProgress) {
           // 从坟场使用：由坟场逻辑统一播报，这里不重复
         } else if (window._searchUseInProgress) {
@@ -1215,9 +1219,9 @@
         } else if (window._bondUseInProgress) {
           // 协战牌分化使用：由 Bond 统一播报「使用了协战牌「xx」——「yy」」，这里不重复
         } else if (typeof startMessageGroup === 'function') {
-          startMessageGroup(mainMsg, window.getFoodNote ? window.getFoodNote(card) : null);
+          startMessageGroup(mainMsg, window.getFoodNote ? window.getFoodNote(card) : null, oppMainMsg);
         } else {
-          broadcastSystemMsg(mainMsg);
+          broadcastSystemMsg(mainMsg, undefined, { oppText: oppMainMsg });
         }
 
         const dbCard = CardDB.lookupExact(card.name, playerId);
@@ -1372,12 +1376,16 @@
       const [card] = state.hand.splice(index, 1);
       // 回牌库：离手即清标记（先把文本取出来放进消息）
       const markInfoText = (typeof BlessSeal !== 'undefined' && BlessSeal.markSuffix) ? BlessSeal.markSuffix(card) : '';
+      const oppMarkInfoText = (markInfoText && typeof BlessSeal !== 'undefined' && BlessSeal.markSuffix)
+        ? BlessSeal.markSuffix(card, { publicOnly: true }) : markInfoText;
       if (typeof BlessSeal !== 'undefined' && BlessSeal.clearMarks) BlessSeal.clearMarks(card);
       insertCardAtRandomPosition(state.deck, card);
       updateDeckButtons(playerId);
       refreshOpenListDialog(playerId);
       syncDeckState(playerId);
-      broadcastSystemMsg(`【系统】${getPlayerName(playerId)}将「${card.name}」从手牌放回了牌库${markInfoText}`);
+      broadcastSystemMsg(`【系统】${getPlayerName(playerId)}将「${card.name}」从手牌放回了牌库${markInfoText}`, undefined, {
+        oppText: `【系统】${getPlayerName(playerId)}将「${card.name}」从手牌放回了牌库${oppMarkInfoText}`,
+      });
       // 飞行动画：手牌 → 牌库
       if (typeof CardFlight !== 'undefined') {
         CardFlight.flyAndBroadcast(playerId, 'hand', 'deck');

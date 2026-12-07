@@ -160,11 +160,15 @@
     // ================================================================
     //  消息分组机制：将卡牌使用后的多条效果消息整合为可展开/收缩的组
     // ================================================================
-    let _msgGroup = null; // { mainMsg, food, subMsgs: [] }
+    let _msgGroup = null; // { mainMsg, oppMainMsg, food, subMsgs: [], oppSubMsgs: [] }
 
-    /** 开始消息分组：主消息 + 后续 broadcast 的消息成为子条目 */
-    function startMessageGroup(mainMsg, food) {
-      _msgGroup = { mainMsg, food: food || null, subMsgs: [] };
+    /** 开始消息分组：主消息 + 后续 broadcast 的消息成为子条目
+     *  @param {string} mainMsg 本机可见的主消息
+     *  @param {object|null} food 隐藏备注
+     *  @param {string} [oppMainMsg] 对手可见的主消息（默认同 mainMsg）
+     */
+    function startMessageGroup(mainMsg, food, oppMainMsg) {
+      _msgGroup = { mainMsg, oppMainMsg: oppMainMsg || mainMsg, food: food || null, subMsgs: [], oppSubMsgs: [] };
     }
 
     /** 结束消息分组：渲染为一条可展开的系统消息，并同步给对方 */
@@ -172,20 +176,20 @@
       if (!_msgGroup) return;
       const group = _msgGroup;
       _msgGroup = null;
-      // 撤销功能：登记本步的标题与明细（作为撤销提示的展开内容）
-      if (window.Undo && Undo.noteMessage) Undo.noteMessage(group.mainMsg, group.subMsgs);
+      // 撤销功能：登记本步的标题与明细（作为撤销提示的展开内容；同时存对手可见版）
+      if (window.Undo && Undo.noteMessage) Undo.noteMessage(group.mainMsg, group.subMsgs, { title: group.oppMainMsg, items: group.oppSubMsgs });
       if (group.subMsgs.length === 0) {
         addSystemChatMessage(group.mainMsg, group.food);
         // 无子消息也需同步给对方
         if (!isSoloMode && typeof isConnected === 'function' && isConnected() && typeof sendToPeer === 'function') {
-          sendToPeer({ type: 'sysmsg', text: group.mainMsg, food: group.food || undefined });
+          sendToPeer({ type: 'sysmsg', text: group.oppMainMsg, food: group.food || undefined });
         }
         return;
       }
       _renderGroupedMessage(group);
-      // 联机同步：将分组消息发给对方
+      // 联机同步：将分组消息发给对方（主消息与子条目都可能已脱敏）
       if (!isSoloMode && typeof isConnected === 'function' && isConnected() && typeof sendToPeer === 'function') {
-        sendToPeer({ type: 'sysmsg-group', mainMsg: group.mainMsg, subMsgs: group.subMsgs, food: group.food || undefined });
+        sendToPeer({ type: 'sysmsg-group', mainMsg: group.oppMainMsg, subMsgs: group.oppSubMsgs, food: group.food || undefined });
       }
     }
 
@@ -277,21 +281,25 @@
     /* 系统消息：本地显示 + 同步给对方（单人模式仅本地） */
     function broadcastSystemMsg(msg, food, extra) {
       console.log('[SysMsg]', msg);
-      // 如果处于消息分组中，收集为子消息（由 endMessageGroup 统一同步，不单独发送）
-      if (_msgGroup) {
-        // 分组内的子条目不再重复「【系统】」前缀（标题行已带）
-        _msgGroup.subMsgs.push(String(msg).replace(/^【系统】\s*/, ''));
-        return;
-      }
       var poolInfo = extra && extra.poolInfo;
       var secretFlag = !!(extra && extra.secret);
       var secretInfo = (extra && extra.secretInfo) || null;
+      // oppText：对手看到的版本（默认与本机相同）。用于「本机可见细节、对手只见结论」的消息
+      var oppText = (extra && extra.oppText) || null;
+      // 如果处于消息分组中，收集为子消息（由 endMessageGroup 统一同步，不单独发送）
+      if (_msgGroup) {
+        // 分组内的子条目不再重复「【系统】」前缀（标题行已带）
+        const sub = String(msg).replace(/^【系统】\s*/, '');
+        _msgGroup.subMsgs.push(sub);
+        _msgGroup.oppSubMsgs.push(String(oppText || msg).replace(/^【系统】\s*/, ''));
+        return;
+      }
       // 联机：同步给对方
       if (!isSoloMode && typeof isConnected === 'function' && isConnected() && typeof sendToPeer === 'function') {
-        sendToPeer({ type: 'sysmsg', text: msg, food: food || undefined, poolInfo: poolInfo || undefined, secret: secretFlag || undefined, secretInfo: secretInfo || undefined });
+        sendToPeer({ type: 'sysmsg', text: oppText || msg, food: food || undefined, poolInfo: poolInfo || undefined, secret: secretFlag || undefined, secretInfo: secretInfo || undefined });
       }
-      // 撤销功能：登记本步的描述
-      if (window.Undo && Undo.noteMessage) Undo.noteMessage(msg);
+      // 撤销功能：登记本步的描述（永远记本机的完整版，对手段用脱敏版）
+      if (window.Undo && Undo.noteMessage) Undo.noteMessage(msg, null, oppText ? { title: oppText } : null);
       addSystemChatMessage(msg, food, poolInfo, secretFlag ? { secret: true, secretInfo: secretInfo } : null);
     }
 

@@ -188,12 +188,18 @@ const BlessSeal = (() => {
     return out;
   }
 
-  /** 使用牌时的系统消息后缀：「（🛡️加护：X、Y×2；🗡️蚀印：Z）」 */
-  function markSuffix(card) {
+  /**
+   * 使用牌时的系统消息后缀：「（🛡️加护：X、Y×2；🗡️蚀印：Z）」
+   * @param {object} card
+   * @param {{publicOnly?: boolean}} [opts] publicOnly = 对手可见版：去掉加护（PRD §十二）
+   */
+  function markSuffix(card, opts) {
     const groups = markGroups(card);
     if (!groups.length) return '';
+    const hideBless = !!(opts && opts.publicOnly);
     const parts = [];
     ['bless', 'seal'].forEach(function (kind) {
+      if (hideBless && kind === 'bless') return;
       const list = groups.filter(function (g) { return g.kind === kind; });
       if (!list.length) return;
       const texts = list.map(function (g) { return g.text + (g.count > 1 ? '×' + g.count : ''); }).filter(Boolean);
@@ -1047,7 +1053,9 @@ const BlessSeal = (() => {
     const opName = seatName(opId);
     const tgtName = seatName(pid);
     const isSelf = String(opId) === String(pid);
-    const results = [];
+    // 本地完整版 / 对手可见版（加护是私密信息，见 PRD §十二）
+    const localMsgs = [];
+    const peerMsgs = [];
 
     picked.forEach(function (c) {
       const card = findCard(c.playerId, c.cardId);
@@ -1055,16 +1063,31 @@ const BlessSeal = (() => {
       const r = apply(c.playerId, card, kind, c.effects, opId);
       if (r.canceled) {
         const oppLabel = LABEL[kind === 'bless' ? 'seal' : 'bless'];
-        results.push(`【系统】${opName}的${LABEL[kind]}与${isSelf ? '' : tgtName + '的'}「${c.name}」的${oppLabel}抵消，两个效果均消失`);
+        const full = `【系统】${opName}的${LABEL[kind]}与${isSelf ? '' : tgtName + '的'}「${c.name}」的${oppLabel}抵消，两个效果均消失`;
+        // 自己给自己上蚀印、抵消掉的是加护 → 别让对手知道这张牌上有过加护
+        const masked = (isSelf && kind === 'seal')
+          ? `【系统】${opName}为自己的一张手牌进行了${LABEL[kind]}`
+          : full;
+        localMsgs.push(full);
+        peerMsgs.push(masked);
       } else if (r.added > 0) {
         const effText = c.effects.filter(function (e) { return e && !e.cancel; }).map(function (e) {
           return '「' + e.text + '」' + (e.custom ? '［自定义效果］' : '');
         }).join('、');
         if (isSelf) {
-          results.push(`【系统】${opName}为自己的一张手牌进行了${LABEL[kind]}：「${c.name}」获得${effText}`);
+          const full = `【系统】${opName}为自己的一张手牌进行了${LABEL[kind]}：「${c.name}」获得${effText}`;
+          // 加护（不是蚀印）：对手只知道「做了加护」，看不到牌名与效果
+          const masked = kind === 'bless'
+            ? `【系统】${opName}为自己的一张手牌进行了${LABEL[kind]}`
+            : full;
+          localMsgs.push(full);
+          peerMsgs.push(masked);
         } else {
+          // 目标是对手自己的手牌 → 牌主本人有知情权，两端都给完整版
           const reveal = kind === 'seal' ? '（该牌已展示）' : '';
-          results.push(`【系统】${opName}对${tgtName}的手牌进行了${LABEL[kind]}：「${c.name}」获得${effText}${reveal}`);
+          const full = `【系统】${opName}对${tgtName}的手牌进行了${LABEL[kind]}：「${c.name}」获得${effText}${reveal}`;
+          localMsgs.push(full);
+          peerMsgs.push(full);
         }
       }
     });
@@ -1075,7 +1098,10 @@ const BlessSeal = (() => {
     if (typeof refreshOpenListDialog === 'function') refreshOpenListDialog(pid);
     if (typeof updateDeckButtons === 'function') updateDeckButtons(pid);
 
-    results.forEach(function (m) { broadcastSystemMsg(m); });
+    // 本机显示完整版；对手只收到脱敏版（加护细节不外泄）
+    localMsgs.forEach(function (m, i) {
+      broadcastSystemMsg(m, undefined, { oppText: peerMsgs[i] });
+    });
 
     // 轮次
     state.round++;
@@ -1429,14 +1455,18 @@ const BlessSeal = (() => {
     }
   }
 
-  /** 重抽提示：只说谁把哪条效果重抽掉了（不进撤销历史） */
+  /** 重抽提示：本机说清重抽掉哪条效果，对手只知道「重抽了一次」（不进撤销历史） */
   function announceRedraw(dropped) {
     const opId = mySeatId();
     const eff = dropped ? String(dropped.text || '').replace(/。$/, '') : '效果';
     const msg = `【系统】${seatName(opId)} 重抽了抽到的「${eff}」效果`;
+    // 给自己加护时，效果文本对手不能看 → 只播报「重抽了一次」
+    const oppMsg = (state.kind === 'bless' && state.target === 'self')
+      ? `【系统】${seatName(opId)} 重新抽取了一次${LABEL.bless}效果`
+      : msg;
     if (typeof addSystemChatMessage === 'function') addSystemChatMessage(msg);
     if (typeof isConnected === 'function' && isConnected() && typeof sendToPeer === 'function') {
-      sendToPeer({ type: 'sysmsg', text: msg, noUndo: true });
+      sendToPeer({ type: 'sysmsg', text: oppMsg, noUndo: true });
     }
   }
 

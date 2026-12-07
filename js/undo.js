@@ -35,7 +35,9 @@
   var dirty = false;
   var debounceTimer = null;
   var pendingTitle = null;
+  var pendingOppTitle = null;
   var pendingItems = [];
+  var pendingOppItems = [];
   var pendingAt = 0;
   var lastFlushAt = 0;
   var lastClickAt = 0;
@@ -296,18 +298,28 @@
     schedule();
   }
 
-  /* ① 消息打点：登记人话描述（title）与明细（items） */
-  function noteMessage(title, subs) {
+  /* ① 消息打点：登记人话描述（title）与明细（items）；opp=对手可见的脱敏版 */
+  function noteMessage(title, subs, opp) {
     if (isSuppressed()) return;
     var t = String(title || '').replace(/^【系统】\s*/, '');
     if (!t) return;
     // 撤销/重做自己的播报不算「操作描述」（否则撤销提示会套娃）
     if (/(撤销了上一步操作|重做了操作)/.test(t)) return;
     if (!pendingTitle) pendingTitle = t;
+    // 脱敏版主描述（加护细节不对对手公开，见 PRD §十二）
+    var oppTitle = (typeof opp === 'string') ? opp : (opp && opp.title);
+    if (!pendingOppTitle && oppTitle) {
+      var ot = String(oppTitle).replace(/^【系统】\s*/, '');
+      if (ot) pendingOppTitle = ot;
+    }
     if (Array.isArray(subs) && subs.length) {
-      subs.forEach(function (s) {
+      var oppSubs = (opp && Array.isArray(opp.items)) ? opp.items : null;
+      subs.forEach(function (s, i) {
         var x = String(s || '').replace(/^【系统】\s*/, '');
-        if (x) pendingItems.push(x);
+        if (!x) return;
+        var ox = oppSubs ? String(oppSubs[i] == null ? '' : oppSubs[i]).replace(/^【系统】\s*/, '') : '';
+        pendingItems.push(x);
+        pendingOppItems.push(ox || x);
       });
     }
     pendingAt = Date.now();
@@ -329,8 +341,9 @@
     try { lastSnap = buildSnapshot(); } catch (e) { /* ignore */ }
   }
 
-  /* 两份状态的差异 → 人话列表（用于没说改什么的步骤） */
-  function describeDiff(prev, next) {
+  /* 两份状态的差异 → 人话列表（用于没说改什么的步骤）
+   * masked = true 时输出对手可见版（加护细节不外泄，见 PRD §十二） */
+  function describeDiff(prev, next, masked) {
     var out = [];
     if (!prev || !next || !prev.players || !next.players) return out;
     function pname(pid) {
@@ -377,7 +390,12 @@
           if (prev === undefined) return;          // 新抽到的牌不算标记变化
           var now = sig(c);
           if (prev === now) return;
-          out.push(pname(pid) + ' 的「' + (c.name || '手牌') + '」加护/蚀印变化（' + num(prev) + ' → ' + num(now) + ' 条）');
+          if (masked) {
+            // 对手版：不报牌名、不报条数，只说明「标记有变化」
+            out.push(pname(pid) + ' 的手牌标记有变化');
+          } else {
+            out.push(pname(pid) + ' 的「' + (c.name || '手牌') + '」加护/蚀印变化（' + num(prev) + ' → ' + num(now) + ' 条）');
+          }
         });
       })();
       // ---- 玩家 / 其它 ----
@@ -406,24 +424,34 @@
     debounceTimer = null;
     if (!dirty) return;
     dirty = false;
-    var title = null, items = [];
+    var title = null, items = [], oppTitle = null, oppItems = [];
     if (pendingTitle && (Date.now() - pendingAt) <= DESC_TTL_MS) {
       title = pendingTitle;
       items = pendingItems.slice();
+      oppTitle = pendingOppTitle || pendingTitle;
+      oppItems = pendingOppItems.length ? pendingOppItems.slice() : items.slice();
     }
     pendingTitle = null; pendingItems = [];
+    pendingOppTitle = null; pendingOppItems = [];
     var snap = buildSnapshot();
     if (!title) {
       // 没有消息的改动：用两份状态的差异说清「改了什么」
       var changed = describeDiff(lastSnap, snap);
+      var changedOpp = describeDiff(lastSnap, snap, true);
       if (changed.length) {
         title = changed[0] + (changed.length > 1 ? ' 等 ' + changed.length + ' 处调整' : '');
         items = changed;
+        oppTitle = changedOpp[0] ? (changedOpp[0] + (changedOpp.length > 1 ? ' 等 ' + changedOpp.length + ' 处调整' : '')) : '手动调整';
+        oppItems = changedOpp;
       } else {
         title = '手动调整';
+        oppTitle = '手动调整';
       }
+    } else if (!oppTitle) {
+      oppTitle = title;
+      oppItems = items;
     }
-    push({ snap: snap, title: title, items: items });
+    push({ snap: snap, title: title, items: items, oppTitle: oppTitle, oppItems: oppItems });
   }
 
   function flushNow() {
@@ -537,11 +565,18 @@
     } catch (e) { /* ignore */ }
     var label = (kind === 'undo') ? '撤销了上一步操作' : '重做了操作';
     var main = '【系统】' + who + ' ' + label + '（' + (step.title || '手动调整') + '）';
+    // 对手版：用登记时存下的脱敏描述（加护是私密信息，见 PRD §十二）
+    var oppTitle = step.oppTitle || step.title || '手动调整';
+    var oppMain = '【系统】' + who + ' ' + label + '（' + oppTitle + '）';
     suppress();
     try {
-      if (typeof startMessageGroup === 'function') startMessageGroup(main, null);
+      if (typeof startMessageGroup === 'function') startMessageGroup(main, null, oppMain);
       if (step.items && step.items.length && typeof broadcastSystemMsg === 'function') {
-        step.items.forEach(function (t) { broadcastSystemMsg('【系统】' + t); });
+        var oppItems = step.oppItems || [];
+        step.items.forEach(function (t, i) {
+          var o = (typeof oppItems[i] === 'string') ? oppItems[i] : t;
+          broadcastSystemMsg('【系统】' + t, undefined, { oppText: '【系统】' + o });
+        });
       }
       if (typeof endMessageGroup === 'function') endMessageGroup();
     } catch (e) { console.error('[Undo] 广播提示失败:', e); }
@@ -648,6 +683,7 @@
   function reset(reason) {
     if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
     dirty = false; pendingTitle = null; pendingItems = [];
+    pendingOppTitle = null; pendingOppItems = [];
     history = [{ snap: buildSnapshot(), title: '', items: [] }];
     pointer = 0;
     lastSnap = history[0].snap;
